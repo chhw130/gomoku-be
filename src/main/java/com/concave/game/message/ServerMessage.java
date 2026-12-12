@@ -13,6 +13,7 @@ import java.util.List;
 		@JsonSubTypes.Type(value = ServerMessage.Joined.class, name = "JOINED"),
 		@JsonSubTypes.Type(value = ServerMessage.Left.class, name = "LEFT"),
 		@JsonSubTypes.Type(value = ServerMessage.Chat.class, name = "CHAT"),
+		@JsonSubTypes.Type(value = ServerMessage.Typing.class, name = "TYPING"),
 		@JsonSubTypes.Type(value = ServerMessage.Start.class, name = "START"),
 		@JsonSubTypes.Type(value = ServerMessage.ErrorMessage.class, name = "ERROR")
 })
@@ -31,6 +32,9 @@ public sealed interface ServerMessage {
 	}
 
 	record Chat(Color from, String text, Instant sentAt) implements ServerMessage {
+	}
+
+	record Typing(Color color, boolean typing) implements ServerMessage {
 	}
 
 	record Start(Color color) implements ServerMessage {

@@ -4,19 +4,24 @@ import com.concave.global.error.BusinessException;
 import com.concave.global.error.ErrorCode;
 import com.concave.room.domain.Room;
 import com.concave.room.dto.RoomResponse;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
+@Slf4j
 @Service
 public class RoomService {
 
 	private static final String ID_CHARS = "abcdefghijkmnpqrstuvwxyz23456789";
 	private static final int ID_LENGTH = 8;
+	static final Duration EMPTY_ROOM_GRACE = Duration.ofSeconds(30);
 
 	private final Map<String, Room> rooms = new ConcurrentHashMap<>();
 	private final SecureRandom random = new SecureRandom();
@@ -32,6 +37,17 @@ public class RoomService {
 			room = new Room(newId(), clock.instant());
 		} while (rooms.putIfAbsent(room.getId(), room) != null);
 		return RoomResponse.from(room);
+	}
+
+	@Scheduled(fixedDelay = 10_000)
+	public void removeEmptyRooms() {
+		rooms.values().removeIf(room -> {
+			boolean removed = room.closeIfEmptyFor(EMPTY_ROOM_GRACE, clock.instant());
+			if (removed) {
+				log.info("빈 방 삭제 room={}", room.getId());
+			}
+			return removed;
+		});
 	}
 
 	public RoomResponse findById(String id) {

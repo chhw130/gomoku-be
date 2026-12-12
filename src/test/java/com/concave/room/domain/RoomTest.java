@@ -3,6 +3,7 @@ package com.concave.room.domain;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.socket.WebSocketSession;
 
+import java.time.Duration;
 import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -11,7 +12,10 @@ import static org.mockito.Mockito.mock;
 
 class RoomTest {
 
-	Room room = new Room("room", Instant.now());
+	static final Instant NOW = Instant.parse("2026-12-12T12:00:00Z");
+	static final Duration GRACE = Duration.ofSeconds(30);
+
+	Room room = new Room("room", NOW);
 
 	@Test
 	void join_먼저_들어온_사람이_흑이다() {
@@ -73,7 +77,7 @@ class RoomTest {
 		room.join(session("b"));
 		room.ready("b", true);
 
-		assertThat(room.leave("a")).contains(Color.BLACK);
+		assertThat(room.leave("a", NOW)).contains(Color.BLACK);
 
 		Player remaining = room.findPlayer("b").orElseThrow();
 		assertThat(room.colorOf(remaining)).isEqualTo(Color.BLACK);
@@ -86,7 +90,7 @@ class RoomTest {
 		room.join(session("b"));
 		room.ready("a", true);
 		room.ready("b", true);
-		room.leave("b");
+		room.leave("b", NOW);
 
 		assertThat(room.join(session("c"))).isFalse();
 	}
@@ -95,7 +99,46 @@ class RoomTest {
 	void leave_방에_없는_세션이면_비어_있다() {
 		room.join(session("a"));
 
-		assertThat(room.leave("c")).isEmpty();
+		assertThat(room.leave("c", NOW)).isEmpty();
+	}
+
+	@Test
+	void closeIfEmptyFor_아무도_안_들어온_방은_유예_시간이_지나면_닫힌다() {
+		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(29))).isFalse();
+		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(30))).isTrue();
+		assertThat(room.isClosed()).isTrue();
+	}
+
+	@Test
+	void closeIfEmptyFor_사람이_있으면_닫히지_않는다() {
+		room.join(session("a"));
+
+		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(3600))).isFalse();
+	}
+
+	@Test
+	void closeIfEmptyFor_마지막_사람이_나간_시점부터_유예_시간을_센다() {
+		room.join(session("a"));
+		room.leave("a", NOW.plusSeconds(100));
+
+		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(129))).isFalse();
+		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(130))).isTrue();
+	}
+
+	@Test
+	void closeIfEmptyFor_유예_시간_안에_다시_들어오면_닫히지_않는다() {
+		room.join(session("a"));
+		room.leave("a", NOW);
+		room.join(session("b"));
+
+		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(60))).isFalse();
+	}
+
+	@Test
+	void join_닫힌_방에는_들어올_수_없다() {
+		room.closeIfEmptyFor(GRACE, NOW.plusSeconds(30));
+
+		assertThat(room.join(session("a"))).isFalse();
 	}
 
 	private WebSocketSession session(String id) {

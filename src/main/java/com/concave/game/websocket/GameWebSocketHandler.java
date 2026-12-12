@@ -50,7 +50,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 		WebSocketSession safeSession = new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MS, BUFFER_SIZE_LIMIT);
 		synchronized (room) {
 			if (!room.join(safeSession)) {
-				session.close(ROOM_FULL);
+				session.close(room.isClosed() ? ROOM_NOT_FOUND : ROOM_FULL);
 				return;
 			}
 			broadcastRoomState(room);
@@ -76,7 +76,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 	public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
 		roomService.find(roomIdOf(session)).ifPresent(room -> {
 			synchronized (room) {
-				room.leave(session.getId()).ifPresent(color -> {
+				room.leave(session.getId(), clock.instant()).ifPresent(color -> {
 					broadcast(room, new ServerMessage.Left(color));
 					broadcastRoomState(room);
 					log.info("퇴장 room={} session={} status={}", room.getId(), session.getId(), status);
@@ -96,6 +96,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 		switch (message) {
 			case ClientMessage.Ready ready -> handleReady(room, sender, ready);
 			case ClientMessage.Chat chat -> handleChat(room, sender, chat);
+			case ClientMessage.Typing typing -> handleTyping(room, sender, typing);
 		}
 	}
 
@@ -116,6 +117,13 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 			return;
 		}
 		broadcast(room, new ServerMessage.Chat(room.colorOf(sender), text, clock.instant()));
+	}
+
+	private void handleTyping(Room room, Player sender, ClientMessage.Typing message) {
+		ServerMessage typing = new ServerMessage.Typing(room.colorOf(sender), message.typing());
+		room.getPlayers().stream()
+				.filter(player -> player != sender)
+				.forEach(player -> send(player, typing));
 	}
 
 	private void broadcast(Room room, ServerMessage message) {

@@ -3,6 +3,7 @@ package com.concave.room.domain;
 import lombok.Getter;
 import org.springframework.web.socket.WebSocketSession;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -18,10 +19,17 @@ public class Room {
 	private final Instant createdAt;
 	private final List<Player> players = new ArrayList<>(CAPACITY);
 	private RoomStatus status = RoomStatus.WAITING;
+	private Instant emptySince;
+	private boolean closed;
 
 	public Room(String id, Instant createdAt) {
 		this.id = id;
 		this.createdAt = createdAt;
+		this.emptySince = createdAt;
+	}
+
+	public synchronized boolean isClosed() {
+		return closed;
 	}
 
 	public synchronized RoomStatus getStatus() {
@@ -37,20 +45,24 @@ public class Room {
 	}
 
 	public synchronized boolean join(WebSocketSession session) {
-		if (status != RoomStatus.WAITING || players.size() >= CAPACITY) {
+		if (closed || status != RoomStatus.WAITING || players.size() >= CAPACITY) {
 			return false;
 		}
 		players.add(new Player(session));
+		emptySince = null;
 		return true;
 	}
 
-	public synchronized Optional<Color> leave(String sessionId) {
+	public synchronized Optional<Color> leave(String sessionId, Instant now) {
 		Optional<Player> leaving = findPlayer(sessionId);
 		if (leaving.isEmpty()) {
 			return Optional.empty();
 		}
 		Color color = colorOf(leaving.get());
 		players.remove(leaving.get());
+		if (players.isEmpty()) {
+			emptySince = now;
+		}
 		if (status == RoomStatus.WAITING) {
 			players.forEach(player -> player.setReady(false));
 		}
@@ -67,6 +79,14 @@ public class Room {
 			return true;
 		}
 		return false;
+	}
+
+	public synchronized boolean closeIfEmptyFor(Duration grace, Instant now) {
+		if (emptySince == null || now.isBefore(emptySince.plus(grace))) {
+			return false;
+		}
+		closed = true;
+		return true;
 	}
 
 	public synchronized Optional<Player> findPlayer(String sessionId) {
