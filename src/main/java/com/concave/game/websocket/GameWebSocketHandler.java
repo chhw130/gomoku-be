@@ -2,35 +2,47 @@ package com.concave.game.websocket;
 
 import com.concave.game.message.ClientMessage;
 import com.concave.game.message.GameError;
+import com.concave.game.message.GameOverReason;
 import com.concave.game.message.ServerMessage;
+import com.concave.room.domain.Color;
+import com.concave.room.domain.Expiry;
+import com.concave.room.domain.JoinResult;
 import com.concave.room.domain.Player;
 import com.concave.room.domain.Room;
 import com.concave.room.service.RoomService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
+import org.springframework.web.util.UriComponentsBuilder;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.net.URI;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class GameWebSocketHandler extends TextWebSocketHandler {
 
+	static final CloseStatus REPLACED = new CloseStatus(4001, "REPLACED");
+	static final CloseStatus BAD_PLAYER_ID = new CloseStatus(4400, "BAD_PLAYER_ID");
 	static final CloseStatus ROOM_NOT_FOUND = new CloseStatus(4404, "ROOM_NOT_FOUND");
 	static final CloseStatus ROOM_FULL = new CloseStatus(4409, "ROOM_FULL");
 	static final int CHAT_MAX_LENGTH = 200;
+	static final Duration RECONNECT_GRACE = Duration.ofSeconds(30);
 
 	private static final int SEND_TIME_LIMIT_MS = 5_000;
 	private static final int BUFFER_SIZE_LIMIT = 64 * 1024;
@@ -41,6 +53,11 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
 	@Override
 	public void afterConnectionEstablished(WebSocketSession session) throws IOException {
+		Optional<String> playerId = playerIdOf(session);
+		if (playerId.isEmpty()) {
+			session.close(BAD_PLAYER_ID);
+			return;
+		}
 		Optional<Room> found = roomService.find(roomIdOf(session));
 		if (found.isEmpty()) {
 			session.close(ROOM_NOT_FOUND);
@@ -49,15 +66,25 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 		Room room = found.get();
 		WebSocketSession safeSession = new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MS, BUFFER_SIZE_LIMIT);
 		synchronized (room) {
-			if (!room.join(safeSession)) {
-				session.close(room.isClosed() ? ROOM_NOT_FOUND : ROOM_FULL);
-				return;
+			JoinResult result = room.join(playerId.get(), safeSession);
+			switch (result.outcome()) {
+				case FULL -> session.close(ROOM_FULL);
+				case CLOSED -> session.close(ROOM_NOT_FOUND);
+				case JOINED -> {
+					broadcastRoomState(room);
+					broadcast(room, new ServerMessage.Joined(result.player().getColor()));
+				}
+				case RECONNECTED -> {
+					broadcastRoomState(room);
+					sendToOthers(room, result.player(), new ServerMessage.Reconnected(result.player().getColor()));
+				}
+				case REPLACED -> {
+					closeQuietly(result.replacedSession(), REPLACED);
+					broadcastRoomState(room);
+				}
 			}
-			broadcastRoomState(room);
-			room.findPlayer(session.getId())
-					.ifPresent(player -> broadcast(room, new ServerMessage.Joined(room.colorOf(player))));
+			log.info("접속 room={} session={} result={}", room.getId(), session.getId(), result.outcome());
 		}
-		log.info("입장 room={} session={}", room.getId(), session.getId());
 	}
 
 	@Override
@@ -76,13 +103,31 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 	public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
 		roomService.find(roomIdOf(session)).ifPresent(room -> {
 			synchronized (room) {
-				room.leave(session.getId(), clock.instant()).ifPresent(color -> {
-					broadcast(room, new ServerMessage.Left(color));
+				room.disconnect(session.getId(), clock.instant()).ifPresent(color -> {
+					broadcast(room, new ServerMessage.Disconnected(color, RECONNECT_GRACE.toSeconds()));
 					broadcastRoomState(room);
-					log.info("퇴장 room={} session={} status={}", room.getId(), session.getId(), status);
+					log.info("연결 끊김 room={} session={} status={}", room.getId(), session.getId(), status);
 				});
 			}
 		});
+	}
+
+	@Scheduled(fixedDelay = 5_000)
+	public void expireDisconnectedPlayers() {
+		Instant now = clock.instant();
+		for (Room room : roomService.rooms()) {
+			synchronized (room) {
+				Expiry expiry = room.expireDisconnected(RECONNECT_GRACE, now);
+				if (expiry.isEmpty()) {
+					continue;
+				}
+				expiry.leftColors().forEach(color -> broadcast(room, new ServerMessage.Left(color)));
+				expiry.winner().ifPresent(winner ->
+						broadcast(room, new ServerMessage.GameOver(winner, GameOverReason.OPPONENT_LEFT)));
+				broadcastRoomState(room);
+				log.info("퇴장 room={} colors={} winner={}", room.getId(), expiry.leftColors(), expiry.winner().orElse(null));
+			}
+		}
 	}
 
 	private void handle(Room room, Player sender, String payload) {
@@ -103,9 +148,8 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 	private void handleReady(Room room, Player sender, ClientMessage.Ready message) {
 		boolean started = room.ready(sender.getSession().getId(), message.ready());
 		if (started) {
-			room.getPlayers().forEach(player -> send(player, new ServerMessage.Start(room.colorOf(player))));
+			room.getConnectedPlayers().forEach(player -> send(player, new ServerMessage.Start(player.getColor())));
 			log.info("대국 시작 room={}", room.getId());
-			return;
 		}
 		broadcastRoomState(room);
 	}
@@ -116,26 +160,30 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 			send(sender, ServerMessage.ErrorMessage.of(GameError.INVALID_CHAT));
 			return;
 		}
-		broadcast(room, new ServerMessage.Chat(room.colorOf(sender), text, clock.instant()));
+		broadcast(room, new ServerMessage.Chat(sender.getColor(), text, clock.instant()));
 	}
 
 	private void handleTyping(Room room, Player sender, ClientMessage.Typing message) {
-		ServerMessage typing = new ServerMessage.Typing(room.colorOf(sender), message.typing());
-		room.getPlayers().stream()
-				.filter(player -> player != sender)
-				.forEach(player -> send(player, typing));
+		sendToOthers(room, sender, new ServerMessage.Typing(sender.getColor(), message.typing()));
 	}
 
 	private void broadcast(Room room, ServerMessage message) {
-		room.getPlayers().forEach(player -> send(player, message));
+		room.getConnectedPlayers().forEach(player -> send(player, message));
+	}
+
+	private void sendToOthers(Room room, Player sender, ServerMessage message) {
+		room.getConnectedPlayers().stream()
+				.filter(player -> player != sender)
+				.forEach(player -> send(player, message));
 	}
 
 	private void broadcastRoomState(Room room) {
-		List<Player> players = room.getPlayers();
-		List<ServerMessage.PlayerState> states = players.stream()
-				.map(player -> new ServerMessage.PlayerState(room.colorOf(player), player.isReady()))
+		List<ServerMessage.PlayerState> states = room.getPlayers().stream()
+				.map(player -> new ServerMessage.PlayerState(player.getColor(), player.isReady(), player.isConnected()))
 				.toList();
-		players.forEach(player -> send(player, new ServerMessage.RoomState(room.colorOf(player), states)));
+		Color winner = room.getWinner().orElse(null);
+		room.getConnectedPlayers().forEach(player ->
+				send(player, new ServerMessage.RoomState(player.getColor(), room.getStatus(), winner, states)));
 	}
 
 	private void send(Player player, ServerMessage message) {
@@ -143,8 +191,32 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 		try {
 			String json = jsonMapper.writerFor(ServerMessage.class).writeValueAsString(message);
 			session.sendMessage(new TextMessage(json));
-		} catch (IOException e) {
+		} catch (IOException | IllegalStateException e) {
 			log.warn("전송 실패 session={}", session.getId(), e);
+		}
+	}
+
+	private void closeQuietly(WebSocketSession session, CloseStatus status) {
+		try {
+			session.close(status);
+		} catch (IOException e) {
+			log.warn("종료 실패 session={}", session.getId(), e);
+		}
+	}
+
+	private Optional<String> playerIdOf(WebSocketSession session) {
+		URI uri = session.getUri();
+		if (uri == null) {
+			return Optional.empty();
+		}
+		String raw = UriComponentsBuilder.fromUri(uri).build().getQueryParams().getFirst("playerId");
+		if (raw == null) {
+			return Optional.empty();
+		}
+		try {
+			return Optional.of(UUID.fromString(raw).toString());
+		} catch (IllegalArgumentException e) {
+			return Optional.empty();
 		}
 	}
 

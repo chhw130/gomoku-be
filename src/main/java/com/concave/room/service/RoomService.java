@@ -11,6 +11,8 @@ import org.springframework.stereotype.Service;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -52,6 +54,10 @@ public class RoomService {
 
 	public RoomResponse findById(String id) {
 		return RoomResponse.from(getRoom(id));
+	}
+
+	public Collection<Room> rooms() {
+		return Collections.unmodifiableCollection(rooms.values());
 	}
 
 	public Optional<Room> find(String id) {

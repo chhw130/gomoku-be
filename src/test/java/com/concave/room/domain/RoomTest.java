@@ -19,35 +19,83 @@ class RoomTest {
 
 	@Test
 	void join_먼저_들어온_사람이_흑이다() {
-		room.join(session("a"));
-		room.join(session("b"));
-
-		assertThat(room.colorOf(room.findPlayer("a").orElseThrow())).isEqualTo(Color.BLACK);
-		assertThat(room.colorOf(room.findPlayer("b").orElseThrow())).isEqualTo(Color.WHITE);
+		assertThat(room.join("p1", session("a")).player().getColor()).isEqualTo(Color.BLACK);
+		assertThat(room.join("p2", session("b")).player().getColor()).isEqualTo(Color.WHITE);
 	}
 
 	@Test
 	void join_세_번째는_들어올_수_없다() {
-		room.join(session("a"));
-		room.join(session("b"));
+		room.join("p1", session("a"));
+		room.join("p2", session("b"));
 
-		assertThat(room.join(session("c"))).isFalse();
+		assertThat(room.join("p3", session("c")).outcome()).isEqualTo(JoinResult.Outcome.FULL);
 		assertThat(room.getPlayerCount()).isEqualTo(2);
 	}
 
 	@Test
-	void ready_한_명만_준비하면_시작하지_않는다() {
-		room.join(session("a"));
-		room.join(session("b"));
+	void join_연결이_끊긴_자리도_비어_있지_않다() {
+		room.join("p1", session("a"));
+		room.join("p2", session("b"));
+		room.disconnect("b", NOW);
 
-		assertThat(room.ready("a", true)).isFalse();
-		assertThat(room.getStatus()).isEqualTo(RoomStatus.WAITING);
+		assertThat(room.join("p3", session("c")).outcome()).isEqualTo(JoinResult.Outcome.FULL);
+	}
+
+	@Test
+	void join_같은_playerId로_다시_들어오면_자리와_준비가_유지된다() {
+		room.join("p1", session("a"));
+		room.join("p2", session("b"));
+		room.ready("b", true);
+		room.disconnect("b", NOW);
+
+		JoinResult result = room.join("p2", session("b2"));
+
+		assertThat(result.outcome()).isEqualTo(JoinResult.Outcome.RECONNECTED);
+		assertThat(result.player().getColor()).isEqualTo(Color.WHITE);
+		assertThat(result.player().isReady()).isTrue();
+		assertThat(result.player().isConnected()).isTrue();
+		assertThat(room.getPlayerCount()).isEqualTo(2);
+	}
+
+	@Test
+	void join_대국_중에도_같은_playerId는_다시_들어올_수_있다() {
+		startGame();
+		room.disconnect("a", NOW);
+
+		JoinResult result = room.join("p1", session("a2"));
+
+		assertThat(result.outcome()).isEqualTo(JoinResult.Outcome.RECONNECTED);
+		assertThat(result.player().getColor()).isEqualTo(Color.BLACK);
+		assertThat(room.getStatus()).isEqualTo(RoomStatus.PLAYING);
+	}
+
+	@Test
+	void join_연결이_살아_있는데_같은_playerId가_오면_이전_연결을_밀어낸다() {
+		WebSocketSession old = session("a");
+		room.join("p1", old);
+
+		JoinResult result = room.join("p1", session("a2"));
+
+		assertThat(result.outcome()).isEqualTo(JoinResult.Outcome.REPLACED);
+		assertThat(result.replacedSession()).isSameAs(old);
+		assertThat(room.findPlayer("a2")).isPresent();
+		assertThat(room.findPlayer("a")).isEmpty();
+	}
+
+	@Test
+	void disconnect_재접속_뒤_옛_연결의_종료는_무시한다() {
+		room.join("p1", session("a"));
+		room.disconnect("a", NOW);
+		room.join("p1", session("a2"));
+
+		assertThat(room.disconnect("a", NOW)).isEmpty();
+		assertThat(room.findPlayer("a2").orElseThrow().isConnected()).isTrue();
 	}
 
 	@Test
 	void ready_둘_다_준비하면_시작한다() {
-		room.join(session("a"));
-		room.join(session("b"));
+		room.join("p1", session("a"));
+		room.join("p2", session("b"));
 		room.ready("a", true);
 
 		assertThat(room.ready("b", true)).isTrue();
@@ -55,16 +103,18 @@ class RoomTest {
 	}
 
 	@Test
-	void ready_혼자서는_시작하지_않는다() {
-		room.join(session("a"));
+	void ready_한_명만_준비하면_시작하지_않는다() {
+		room.join("p1", session("a"));
+		room.join("p2", session("b"));
 
 		assertThat(room.ready("a", true)).isFalse();
+		assertThat(room.getStatus()).isEqualTo(RoomStatus.WAITING);
 	}
 
 	@Test
 	void ready_준비를_취소할_수_있다() {
-		room.join(session("a"));
-		room.join(session("b"));
+		room.join("p1", session("a"));
+		room.join("p2", session("b"));
 		room.ready("a", true);
 		room.ready("a", false);
 
@@ -72,34 +122,63 @@ class RoomTest {
 	}
 
 	@Test
-	void leave_흑이_나가면_남은_사람이_흑이_되고_준비가_풀린다() {
-		room.join(session("a"));
-		room.join(session("b"));
+	void ready_상대가_끊겨_있으면_준비돼_있어도_시작하지_않는다() {
+		room.join("p1", session("a"));
+		room.join("p2", session("b"));
 		room.ready("b", true);
+		room.disconnect("b", NOW);
 
-		assertThat(room.leave("a", NOW)).contains(Color.BLACK);
+		assertThat(room.ready("a", true)).isFalse();
+		assertThat(room.getStatus()).isEqualTo(RoomStatus.WAITING);
+	}
 
+	@Test
+	void expireDisconnected_유예_시간_전에는_자리를_지우지_않는다() {
+		room.join("p1", session("a"));
+		room.disconnect("a", NOW);
+
+		assertThat(room.expireDisconnected(GRACE, NOW.plusSeconds(29)).isEmpty()).isTrue();
+		assertThat(room.getPlayerCount()).isEqualTo(1);
+	}
+
+	@Test
+	void expireDisconnected_대기_중_흑이_나가면_남은_사람이_흑이_되고_준비가_풀린다() {
+		room.join("p1", session("a"));
+		room.join("p2", session("b"));
+		room.ready("b", true);
+		room.disconnect("a", NOW);
+
+		Expiry expiry = room.expireDisconnected(GRACE, NOW.plusSeconds(30));
+
+		assertThat(expiry.leftColors()).containsExactly(Color.BLACK);
+		assertThat(expiry.winner()).isEmpty();
 		Player remaining = room.findPlayer("b").orElseThrow();
-		assertThat(room.colorOf(remaining)).isEqualTo(Color.BLACK);
+		assertThat(remaining.getColor()).isEqualTo(Color.BLACK);
 		assertThat(remaining.isReady()).isFalse();
+		assertThat(room.getStatus()).isEqualTo(RoomStatus.WAITING);
 	}
 
 	@Test
-	void leave_시작한_뒤에는_새로_들어올_수_없다() {
-		room.join(session("a"));
-		room.join(session("b"));
-		room.ready("a", true);
-		room.ready("b", true);
-		room.leave("b", NOW);
+	void expireDisconnected_대국_중이면_남은_사람의_기권승으로_끝난다() {
+		startGame();
+		room.disconnect("a", NOW);
 
-		assertThat(room.join(session("c"))).isFalse();
+		Expiry expiry = room.expireDisconnected(GRACE, NOW.plusSeconds(30));
+
+		assertThat(expiry.leftColors()).containsExactly(Color.BLACK);
+		assertThat(expiry.winner()).contains(Color.WHITE);
+		assertThat(room.getStatus()).isEqualTo(RoomStatus.FINISHED);
+		assertThat(room.getWinner()).contains(Color.WHITE);
+		assertThat(room.findPlayer("b").orElseThrow().getColor()).isEqualTo(Color.WHITE);
 	}
 
 	@Test
-	void leave_방에_없는_세션이면_비어_있다() {
-		room.join(session("a"));
+	void expireDisconnected_대국이_끝난_방에는_새로_들어올_수_없다() {
+		startGame();
+		room.disconnect("b", NOW);
+		room.expireDisconnected(GRACE, NOW.plusSeconds(30));
 
-		assertThat(room.leave("c", NOW)).isEmpty();
+		assertThat(room.join("p3", session("c")).outcome()).isEqualTo(JoinResult.Outcome.FULL);
 	}
 
 	@Test
@@ -110,35 +189,35 @@ class RoomTest {
 	}
 
 	@Test
-	void closeIfEmptyFor_사람이_있으면_닫히지_않는다() {
-		room.join(session("a"));
+	void closeIfEmptyFor_끊긴_자리가_남아_있으면_닫히지_않는다() {
+		room.join("p1", session("a"));
+		room.disconnect("a", NOW);
 
 		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(3600))).isFalse();
 	}
 
 	@Test
-	void closeIfEmptyFor_마지막_사람이_나간_시점부터_유예_시간을_센다() {
-		room.join(session("a"));
-		room.leave("a", NOW.plusSeconds(100));
+	void closeIfEmptyFor_마지막_자리가_만료된_시점부터_유예_시간을_센다() {
+		room.join("p1", session("a"));
+		room.disconnect("a", NOW);
+		room.expireDisconnected(GRACE, NOW.plusSeconds(30));
 
-		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(129))).isFalse();
-		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(130))).isTrue();
-	}
-
-	@Test
-	void closeIfEmptyFor_유예_시간_안에_다시_들어오면_닫히지_않는다() {
-		room.join(session("a"));
-		room.leave("a", NOW);
-		room.join(session("b"));
-
-		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(60))).isFalse();
+		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(59))).isFalse();
+		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(60))).isTrue();
 	}
 
 	@Test
 	void join_닫힌_방에는_들어올_수_없다() {
 		room.closeIfEmptyFor(GRACE, NOW.plusSeconds(30));
 
-		assertThat(room.join(session("a"))).isFalse();
+		assertThat(room.join("p1", session("a")).outcome()).isEqualTo(JoinResult.Outcome.CLOSED);
+	}
+
+	private void startGame() {
+		room.join("p1", session("a"));
+		room.join("p2", session("b"));
+		room.ready("a", true);
+		room.ready("b", true);
 	}
 
 	private WebSocketSession session(String id) {

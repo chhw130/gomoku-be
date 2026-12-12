@@ -6,6 +6,7 @@ import org.springframework.web.socket.WebSocketSession;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 
@@ -21,6 +22,7 @@ public class Room {
 	private RoomStatus status = RoomStatus.WAITING;
 	private Instant emptySince;
 	private boolean closed;
+	private Color winner;
 
 	public Room(String id, Instant createdAt) {
 		this.id = id;
@@ -36,37 +38,74 @@ public class Room {
 		return status;
 	}
 
+	public synchronized Optional<Color> getWinner() {
+		return Optional.ofNullable(winner);
+	}
+
 	public synchronized int getPlayerCount() {
 		return players.size();
 	}
 
 	public synchronized List<Player> getPlayers() {
-		return List.copyOf(players);
+		return players.stream().sorted(Comparator.comparing(Player::getColor)).toList();
 	}
 
-	public synchronized boolean join(WebSocketSession session) {
-		if (closed || status != RoomStatus.WAITING || players.size() >= CAPACITY) {
-			return false;
+	public synchronized List<Player> getConnectedPlayers() {
+		return getPlayers().stream().filter(Player::isConnected).toList();
+	}
+
+	public synchronized JoinResult join(String playerId, WebSocketSession session) {
+		if (closed) {
+			return JoinResult.rejected(JoinResult.Outcome.CLOSED);
 		}
-		players.add(new Player(session));
+		Optional<Player> existing = players.stream().filter(player -> player.getPlayerId().equals(playerId)).findFirst();
+		if (existing.isPresent()) {
+			Player player = existing.get();
+			if (player.isConnected()) {
+				WebSocketSession replaced = player.getSession();
+				player.attach(session);
+				return new JoinResult(JoinResult.Outcome.REPLACED, player, replaced);
+			}
+			player.attach(session);
+			return JoinResult.of(JoinResult.Outcome.RECONNECTED, player);
+		}
+		if (status != RoomStatus.WAITING || players.size() >= CAPACITY) {
+			return JoinResult.rejected(JoinResult.Outcome.FULL);
+		}
+		Player player = new Player(playerId, hasColor(Color.BLACK) ? Color.WHITE : Color.BLACK, session);
+		players.add(player);
 		emptySince = null;
-		return true;
+		return JoinResult.of(JoinResult.Outcome.JOINED, player);
 	}
 
-	public synchronized Optional<Color> leave(String sessionId, Instant now) {
-		Optional<Player> leaving = findPlayer(sessionId);
-		if (leaving.isEmpty()) {
-			return Optional.empty();
+	public synchronized Optional<Color> disconnect(String sessionId, Instant now) {
+		Optional<Player> found = findPlayer(sessionId).filter(Player::isConnected);
+		found.ifPresent(player -> player.markDisconnected(now));
+		return found.map(Player::getColor);
+	}
+
+	public synchronized Expiry expireDisconnected(Duration grace, Instant now) {
+		List<Player> expired = players.stream().filter(player -> player.isDisconnectedFor(grace, now)).toList();
+		if (expired.isEmpty()) {
+			return Expiry.NONE;
 		}
-		Color color = colorOf(leaving.get());
-		players.remove(leaving.get());
+		players.removeAll(expired);
+		List<Color> leftColors = expired.stream().map(Player::getColor).sorted().toList();
+		Optional<Color> newWinner = Optional.empty();
+		if (status == RoomStatus.PLAYING) {
+			status = RoomStatus.FINISHED;
+			newWinner = players.stream().findFirst().map(Player::getColor);
+			winner = newWinner.orElse(null);
+		} else if (status == RoomStatus.WAITING) {
+			players.forEach(player -> {
+				player.setReady(false);
+				player.setColor(Color.BLACK);
+			});
+		}
 		if (players.isEmpty()) {
 			emptySince = now;
 		}
-		if (status == RoomStatus.WAITING) {
-			players.forEach(player -> player.setReady(false));
-		}
-		return Optional.of(color);
+		return new Expiry(leftColors, newWinner);
 	}
 
 	public synchronized boolean ready(String sessionId, boolean ready) {
@@ -74,11 +113,12 @@ public class Room {
 			return false;
 		}
 		findPlayer(sessionId).ifPresent(player -> player.setReady(ready));
-		if (players.size() == CAPACITY && players.stream().allMatch(Player::isReady)) {
+		boolean allReady = players.size() == CAPACITY
+				&& players.stream().allMatch(player -> player.isReady() && player.isConnected());
+		if (allReady) {
 			status = RoomStatus.PLAYING;
-			return true;
 		}
-		return false;
+		return allReady;
 	}
 
 	public synchronized boolean closeIfEmptyFor(Duration grace, Instant now) {
@@ -93,7 +133,7 @@ public class Room {
 		return players.stream().filter(player -> player.is(sessionId)).findFirst();
 	}
 
-	public synchronized Color colorOf(Player player) {
-		return players.indexOf(player) == 0 ? Color.BLACK : Color.WHITE;
+	private boolean hasColor(Color color) {
+		return players.stream().anyMatch(player -> player.getColor() == color);
 	}
 }

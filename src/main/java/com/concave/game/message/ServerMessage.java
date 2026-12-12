@@ -1,6 +1,7 @@
 package com.concave.game.message;
 
 import com.concave.room.domain.Color;
+import com.concave.room.domain.RoomStatus;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
 
@@ -12,6 +13,9 @@ import java.util.List;
 		@JsonSubTypes.Type(value = ServerMessage.RoomState.class, name = "ROOM_STATE"),
 		@JsonSubTypes.Type(value = ServerMessage.Joined.class, name = "JOINED"),
 		@JsonSubTypes.Type(value = ServerMessage.Left.class, name = "LEFT"),
+		@JsonSubTypes.Type(value = ServerMessage.Disconnected.class, name = "DISCONNECTED"),
+		@JsonSubTypes.Type(value = ServerMessage.Reconnected.class, name = "RECONNECTED"),
+		@JsonSubTypes.Type(value = ServerMessage.GameOver.class, name = "GAME_OVER"),
 		@JsonSubTypes.Type(value = ServerMessage.Chat.class, name = "CHAT"),
 		@JsonSubTypes.Type(value = ServerMessage.Typing.class, name = "TYPING"),
 		@JsonSubTypes.Type(value = ServerMessage.Start.class, name = "START"),
@@ -19,16 +23,25 @@ import java.util.List;
 })
 public sealed interface ServerMessage {
 
-	record RoomState(Color me, List<PlayerState> players) implements ServerMessage {
+	record RoomState(Color me, RoomStatus status, Color winner, List<PlayerState> players) implements ServerMessage {
 	}
 
-	record PlayerState(Color color, boolean ready) {
+	record PlayerState(Color color, boolean ready, boolean connected) {
 	}
 
 	record Joined(Color color) implements ServerMessage {
 	}
 
 	record Left(Color color) implements ServerMessage {
+	}
+
+	record Disconnected(Color color, long graceSeconds) implements ServerMessage {
+	}
+
+	record Reconnected(Color color) implements ServerMessage {
+	}
+
+	record GameOver(Color winner, GameOverReason reason) implements ServerMessage {
 	}
 
 	record Chat(Color from, String text, Instant sentAt) implements ServerMessage {
