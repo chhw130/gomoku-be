@@ -10,6 +10,8 @@ import java.util.List;
 @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "type")
 @JsonSubTypes({
 		@JsonSubTypes.Type(value = ServerMessage.RoomState.class, name = "ROOM_STATE"),
+		@JsonSubTypes.Type(value = ServerMessage.Joined.class, name = "JOINED"),
+		@JsonSubTypes.Type(value = ServerMessage.Left.class, name = "LEFT"),
 		@JsonSubTypes.Type(value = ServerMessage.Chat.class, name = "CHAT"),
 		@JsonSubTypes.Type(value = ServerMessage.Start.class, name = "START"),
 		@JsonSubTypes.Type(value = ServerMessage.ErrorMessage.class, name = "ERROR")
@@ -20,6 +22,12 @@ public sealed interface ServerMessage {
 	}
 
 	record PlayerState(Color color, boolean ready) {
+	}
+
+	record Joined(Color color) implements ServerMessage {
+	}
+
+	record Left(Color color) implements ServerMessage {
 	}
 
 	record Chat(Color from, String text, Instant sentAt) implements ServerMessage {

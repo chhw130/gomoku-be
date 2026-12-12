@@ -54,6 +54,8 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 				return;
 			}
 			broadcastRoomState(room);
+			room.findPlayer(session.getId())
+					.ifPresent(player -> broadcast(room, new ServerMessage.Joined(room.colorOf(player))));
 		}
 		log.info("입장 room={} session={}", room.getId(), session.getId());
 	}
@@ -74,10 +76,11 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 	public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
 		roomService.find(roomIdOf(session)).ifPresent(room -> {
 			synchronized (room) {
-				if (room.leave(session.getId())) {
+				room.leave(session.getId()).ifPresent(color -> {
+					broadcast(room, new ServerMessage.Left(color));
 					broadcastRoomState(room);
 					log.info("퇴장 room={} session={} status={}", room.getId(), session.getId(), status);
-				}
+				});
 			}
 		});
 	}
@@ -112,8 +115,11 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 			send(sender, ServerMessage.ErrorMessage.of(GameError.INVALID_CHAT));
 			return;
 		}
-		ServerMessage chat = new ServerMessage.Chat(room.colorOf(sender), text, clock.instant());
-		room.getPlayers().forEach(player -> send(player, chat));
+		broadcast(room, new ServerMessage.Chat(room.colorOf(sender), text, clock.instant()));
+	}
+
+	private void broadcast(Room room, ServerMessage message) {
+		room.getPlayers().forEach(player -> send(player, message));
 	}
 
 	private void broadcastRoomState(Room room) {

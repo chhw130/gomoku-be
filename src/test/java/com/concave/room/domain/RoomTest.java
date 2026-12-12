@@ -73,7 +73,7 @@ class RoomTest {
 		room.join(session("b"));
 		room.ready("b", true);
 
-		room.leave("a");
+		assertThat(room.leave("a")).contains(Color.BLACK);
 
 		Player remaining = room.findPlayer("b").orElseThrow();
 		assertThat(room.colorOf(remaining)).isEqualTo(Color.BLACK);
@@ -89,6 +89,13 @@ class RoomTest {
 		room.leave("b");
 
 		assertThat(room.join(session("c"))).isFalse();
+	}
+
+	@Test
+	void leave_방에_없는_세션이면_비어_있다() {
+		room.join(session("a"));
+
+		assertThat(room.leave("c")).isEmpty();
 	}
 
 	private WebSocketSession session(String id) {

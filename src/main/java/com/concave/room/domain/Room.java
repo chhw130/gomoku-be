@@ -44,12 +44,17 @@ public class Room {
 		return true;
 	}
 
-	public synchronized boolean leave(String sessionId) {
-		boolean removed = players.removeIf(player -> player.is(sessionId));
-		if (removed && status == RoomStatus.WAITING) {
+	public synchronized Optional<Color> leave(String sessionId) {
+		Optional<Player> leaving = findPlayer(sessionId);
+		if (leaving.isEmpty()) {
+			return Optional.empty();
+		}
+		Color color = colorOf(leaving.get());
+		players.remove(leaving.get());
+		if (status == RoomStatus.WAITING) {
 			players.forEach(player -> player.setReady(false));
 		}
-		return removed;
+		return Optional.of(color);
 	}
 
 	public synchronized boolean ready(String sessionId, boolean ready) {
