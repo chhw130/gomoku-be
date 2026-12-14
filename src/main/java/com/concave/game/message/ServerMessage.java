@@ -1,6 +1,7 @@
 package com.concave.game.message;
 
 import com.concave.room.domain.Color;
+import com.concave.room.domain.Move;
 import com.concave.room.domain.RoomStatus;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
 import com.fasterxml.jackson.annotation.JsonTypeInfo;
@@ -19,11 +20,19 @@ import java.util.List;
 		@JsonSubTypes.Type(value = ServerMessage.Chat.class, name = "CHAT"),
 		@JsonSubTypes.Type(value = ServerMessage.Typing.class, name = "TYPING"),
 		@JsonSubTypes.Type(value = ServerMessage.Start.class, name = "START"),
+		@JsonSubTypes.Type(value = ServerMessage.Moved.class, name = "MOVED"),
 		@JsonSubTypes.Type(value = ServerMessage.ErrorMessage.class, name = "ERROR")
 })
 public sealed interface ServerMessage {
 
-	record RoomState(Color me, RoomStatus status, Color winner, List<PlayerState> players) implements ServerMessage {
+	record RoomState(
+			Color me,
+			RoomStatus status,
+			Color winner,
+			Color turn,
+			List<PlayerState> players,
+			List<Move> moves
+	) implements ServerMessage {
 	}
 
 	record PlayerState(Color color, boolean ready, boolean connected) {
@@ -51,6 +60,9 @@ public sealed interface ServerMessage {
 	}
 
 	record Start(Color color) implements ServerMessage {
+	}
+
+	record Moved(int x, int y, Color color) implements ServerMessage {
 	}
 
 	record ErrorMessage(String code, String message) implements ServerMessage {

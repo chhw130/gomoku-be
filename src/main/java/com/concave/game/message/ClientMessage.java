@@ -8,7 +8,8 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
 		@JsonSubTypes.Type(value = ClientMessage.Ready.class, name = "READY"),
 		@JsonSubTypes.Type(value = ClientMessage.Chat.class, name = "CHAT"),
 		@JsonSubTypes.Type(value = ClientMessage.Typing.class, name = "TYPING"),
-		@JsonSubTypes.Type(value = ClientMessage.Leave.class, name = "LEAVE")
+		@JsonSubTypes.Type(value = ClientMessage.Leave.class, name = "LEAVE"),
+		@JsonSubTypes.Type(value = ClientMessage.Move.class, name = "MOVE")
 })
 public sealed interface ClientMessage {
 
@@ -22,5 +23,8 @@ public sealed interface ClientMessage {
 	}
 
 	record Leave() implements ClientMessage {
+	}
+
+	record Move(Integer x, Integer y) implements ClientMessage {
 	}
 }

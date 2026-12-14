@@ -7,6 +7,8 @@ import com.concave.game.message.ServerMessage;
 import com.concave.room.domain.Color;
 import com.concave.room.domain.Departure;
 import com.concave.room.domain.JoinResult;
+import com.concave.room.domain.Move;
+import com.concave.room.domain.MoveResult;
 import com.concave.room.domain.Player;
 import com.concave.room.domain.Room;
 import com.concave.room.service.RoomService;
@@ -146,6 +148,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 			case ClientMessage.Chat chat -> handleChat(room, sender, chat);
 			case ClientMessage.Typing typing -> handleTyping(room, sender, typing);
 			case ClientMessage.Leave leave -> handleLeave(room, sender);
+			case ClientMessage.Move move -> handleMove(room, sender, move);
 		}
 	}
 
@@ -177,6 +180,35 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 		closeQuietly(session, CloseStatus.NORMAL);
 	}
 
+	private void handleMove(Room room, Player sender, ClientMessage.Move message) {
+		if (message.x() == null || message.y() == null) {
+			send(sender, ServerMessage.ErrorMessage.of(GameError.INVALID_MESSAGE));
+			return;
+		}
+		MoveResult result = room.move(sender.getSession().getId(), message.x(), message.y());
+		if (!result.isMoved()) {
+			send(sender, ServerMessage.ErrorMessage.of(errorOf(result.outcome())));
+			return;
+		}
+		Move move = result.move();
+		broadcast(room, new ServerMessage.Moved(move.x(), move.y(), move.color()));
+		if (result.won()) {
+			broadcast(room, new ServerMessage.GameOver(move.color(), GameOverReason.FIVE_IN_A_ROW));
+			broadcastRoomState(room);
+			log.info("대국 종료 room={} winner={} moves={}", room.getId(), move.color(), room.getMoves().size());
+		}
+	}
+
+	private GameError errorOf(MoveResult.Outcome outcome) {
+		return switch (outcome) {
+			case NOT_PLAYING -> GameError.NOT_PLAYING;
+			case NOT_YOUR_TURN -> GameError.NOT_YOUR_TURN;
+			case OUT_OF_BOARD -> GameError.OUT_OF_BOARD;
+			case OCCUPIED -> GameError.OCCUPIED;
+			case MOVED -> throw new IllegalArgumentException("성공한 수는 에러가 아니다");
+		};
+	}
+
 	private void broadcast(Room room, ServerMessage message) {
 		room.getConnectedPlayers().forEach(player -> send(player, message));
 	}
@@ -192,8 +224,10 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 				.map(player -> new ServerMessage.PlayerState(player.getColor(), player.isReady(), player.isConnected()))
 				.toList();
 		Color winner = room.getWinner().orElse(null);
-		room.getConnectedPlayers().forEach(player ->
-				send(player, new ServerMessage.RoomState(player.getColor(), room.getStatus(), winner, states)));
+		Color turn = room.getTurn().orElse(null);
+		List<Move> moves = room.getMoves();
+		room.getConnectedPlayers().forEach(player -> send(player,
+				new ServerMessage.RoomState(player.getColor(), room.getStatus(), winner, turn, states, moves)));
 	}
 
 	private void send(Player player, ServerMessage message) {
