@@ -13,6 +13,7 @@ import java.util.Optional;
 public class Room {
 
 	public static final int CAPACITY = 2;
+	public static final Duration TURN_LIMIT = Duration.ofSeconds(30);
 
 	@Getter
 	private final String id;
@@ -25,6 +26,8 @@ public class Room {
 	private Color winner;
 	private Board board = new Board();
 	private Color turn = Color.BLACK;
+	private Instant turnDeadline;
+	private GameOverReason finishReason;
 
 	public Room(String id, Instant createdAt) {
 		this.id = id;
@@ -42,6 +45,18 @@ public class Room {
 
 	public synchronized Optional<Color> getWinner() {
 		return Optional.ofNullable(winner);
+	}
+
+	public synchronized Optional<GameOverReason> getFinishReason() {
+		return Optional.ofNullable(finishReason);
+	}
+
+	public synchronized Optional<Duration> getTurnRemaining(Instant now) {
+		if (status != RoomStatus.PLAYING) {
+			return Optional.empty();
+		}
+		Duration remaining = Duration.between(now, turnDeadline);
+		return Optional.of(remaining.isNegative() ? Duration.ZERO : remaining);
 	}
 
 	public synchronized Optional<Color> getTurn() {
@@ -113,9 +128,8 @@ public class Room {
 		List<Color> leftColors = leaving.stream().map(Player::getColor).sorted().toList();
 		Optional<Color> newWinner = Optional.empty();
 		if (status == RoomStatus.PLAYING) {
-			status = RoomStatus.FINISHED;
 			newWinner = players.stream().findFirst().map(Player::getColor);
-			winner = newWinner.orElse(null);
+			finish(newWinner.orElse(null), GameOverReason.OPPONENT_LEFT);
 		} else if (status == RoomStatus.WAITING) {
 			players.forEach(player -> {
 				player.setReady(false);
@@ -130,7 +144,7 @@ public class Room {
 		return new Departure(leftColors, newWinner);
 	}
 
-	public synchronized boolean ready(String sessionId, boolean ready) {
+	public synchronized boolean ready(String sessionId, boolean ready, Instant now) {
 		if (status == RoomStatus.PLAYING) {
 			return false;
 		}
@@ -143,21 +157,31 @@ public class Room {
 		if (status == RoomStatus.FINISHED) {
 			players.forEach(player -> player.setColor(player.getColor().opposite()));
 		}
-		start();
+		start(now);
 		return true;
 	}
 
-	private void start() {
+	private void start(Instant now) {
 		status = RoomStatus.PLAYING;
 		winner = null;
+		finishReason = null;
 		board = new Board();
 		turn = Color.BLACK;
+		turnDeadline = now.plus(TURN_LIMIT);
 		players.forEach(player -> player.setReady(false));
+	}
+
+	private void finish(Color winner, GameOverReason reason) {
+		status = RoomStatus.FINISHED;
+		this.winner = winner;
+		finishReason = reason;
+		turnDeadline = null;
 	}
 
 	private void resetToWaiting() {
 		status = RoomStatus.WAITING;
 		winner = null;
+		finishReason = null;
 		board = new Board();
 		players.forEach(player -> {
 			player.setReady(false);
@@ -165,13 +189,13 @@ public class Room {
 		});
 	}
 
-	public synchronized MoveResult move(String sessionId, int x, int y) {
+	public synchronized MoveResult move(String sessionId, int x, int y, Instant now) {
 		Optional<Player> found = findPlayer(sessionId);
 		if (found.isEmpty() || status != RoomStatus.PLAYING) {
 			return MoveResult.rejected(MoveResult.Outcome.NOT_PLAYING);
 		}
 		Color color = found.get().getColor();
-		if (color != turn) {
+		if (color != turn || !now.isBefore(turnDeadline)) {
 			return MoveResult.rejected(MoveResult.Outcome.NOT_YOUR_TURN);
 		}
 		Board.Placement placement = board.place(x, y, color);
@@ -183,12 +207,35 @@ public class Room {
 		}
 		Move move = new Move(x, y, color);
 		if (board.isFiveInARow(x, y)) {
-			status = RoomStatus.FINISHED;
-			winner = color;
+			finish(color, GameOverReason.FIVE_IN_A_ROW);
 			return MoveResult.moved(move, true);
 		}
-		turn = color.opposite();
+		passTurn(now);
 		return MoveResult.moved(move, false);
+	}
+
+	public synchronized Optional<Color> skipTimedOutTurn(Instant now) {
+		if (status != RoomStatus.PLAYING || now.isBefore(turnDeadline)) {
+			return Optional.empty();
+		}
+		Color skipped = turn;
+		passTurn(now);
+		return Optional.of(skipped);
+	}
+
+	public synchronized Optional<Color> resign(String sessionId) {
+		Optional<Player> found = findPlayer(sessionId);
+		if (found.isEmpty() || status != RoomStatus.PLAYING) {
+			return Optional.empty();
+		}
+		Color winner = found.get().getColor().opposite();
+		finish(winner, GameOverReason.RESIGNED);
+		return Optional.of(winner);
+	}
+
+	private void passTurn(Instant now) {
+		turn = turn.opposite();
+		turnDeadline = now.plus(TURN_LIMIT);
 	}
 
 	public synchronized boolean closeIfEmptyFor(Duration grace, Instant now) {

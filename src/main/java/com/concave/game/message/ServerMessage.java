@@ -1,6 +1,7 @@
 package com.concave.game.message;
 
 import com.concave.room.domain.Color;
+import com.concave.room.domain.GameOverReason;
 import com.concave.room.domain.Move;
 import com.concave.room.domain.RoomStatus;
 import com.fasterxml.jackson.annotation.JsonSubTypes;
@@ -21,6 +22,8 @@ import java.util.List;
 		@JsonSubTypes.Type(value = ServerMessage.Typing.class, name = "TYPING"),
 		@JsonSubTypes.Type(value = ServerMessage.Start.class, name = "START"),
 		@JsonSubTypes.Type(value = ServerMessage.Moved.class, name = "MOVED"),
+		@JsonSubTypes.Type(value = ServerMessage.Turn.class, name = "TURN"),
+		@JsonSubTypes.Type(value = ServerMessage.TurnTimeout.class, name = "TURN_TIMEOUT"),
 		@JsonSubTypes.Type(value = ServerMessage.ErrorMessage.class, name = "ERROR")
 })
 public sealed interface ServerMessage {
@@ -29,7 +32,9 @@ public sealed interface ServerMessage {
 			Color me,
 			RoomStatus status,
 			Color winner,
+			GameOverReason reason,
 			Color turn,
+			Long turnRemainingMs,
 			List<PlayerState> players,
 			List<Move> moves
 	) implements ServerMessage {
@@ -63,6 +68,12 @@ public sealed interface ServerMessage {
 	}
 
 	record Moved(int x, int y, Color color) implements ServerMessage {
+	}
+
+	record Turn(Color color, long remainingMs) implements ServerMessage {
+	}
+
+	record TurnTimeout(Color color) implements ServerMessage {
 	}
 
 	record ErrorMessage(String code, String message) implements ServerMessage {

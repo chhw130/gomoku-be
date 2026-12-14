@@ -2,7 +2,7 @@ package com.concave.game.websocket;
 
 import com.concave.game.message.ClientMessage;
 import com.concave.game.message.GameError;
-import com.concave.game.message.GameOverReason;
+import com.concave.room.domain.GameOverReason;
 import com.concave.game.message.ServerMessage;
 import com.concave.room.domain.Color;
 import com.concave.room.domain.Departure;
@@ -149,11 +149,12 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 			case ClientMessage.Typing typing -> handleTyping(room, sender, typing);
 			case ClientMessage.Leave leave -> handleLeave(room, sender);
 			case ClientMessage.Move move -> handleMove(room, sender, move);
+			case ClientMessage.Resign resign -> handleResign(room, sender);
 		}
 	}
 
 	private void handleReady(Room room, Player sender, ClientMessage.Ready message) {
-		boolean started = room.ready(sender.getSession().getId(), message.ready());
+		boolean started = room.ready(sender.getSession().getId(), message.ready(), clock.instant());
 		if (started) {
 			room.getConnectedPlayers().forEach(player -> send(player, new ServerMessage.Start(player.getColor())));
 			log.info("대국 시작 room={}", room.getId());
@@ -185,18 +186,48 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 			send(sender, ServerMessage.ErrorMessage.of(GameError.INVALID_MESSAGE));
 			return;
 		}
-		MoveResult result = room.move(sender.getSession().getId(), message.x(), message.y());
+		MoveResult result = room.move(sender.getSession().getId(), message.x(), message.y(), clock.instant());
 		if (!result.isMoved()) {
 			send(sender, ServerMessage.ErrorMessage.of(errorOf(result.outcome())));
 			return;
 		}
 		Move move = result.move();
 		broadcast(room, new ServerMessage.Moved(move.x(), move.y(), move.color()));
-		if (result.won()) {
-			broadcast(room, new ServerMessage.GameOver(move.color(), GameOverReason.FIVE_IN_A_ROW));
-			broadcastRoomState(room);
-			log.info("대국 종료 room={} winner={} moves={}", room.getId(), move.color(), room.getMoves().size());
+		if (!result.won()) {
+			broadcastTurn(room);
+			return;
 		}
+		broadcast(room, new ServerMessage.GameOver(move.color(), GameOverReason.FIVE_IN_A_ROW));
+		broadcastRoomState(room);
+		log.info("대국 종료 room={} winner={} moves={}", room.getId(), move.color(), room.getMoves().size());
+	}
+
+	private void handleResign(Room room, Player sender) {
+		room.resign(sender.getSession().getId()).ifPresent(winner -> {
+			broadcast(room, new ServerMessage.GameOver(winner, GameOverReason.RESIGNED));
+			broadcastRoomState(room);
+			log.info("기권 room={} winner={}", room.getId(), winner);
+		});
+	}
+
+	@Scheduled(fixedDelay = 250)
+	public void skipTimedOutTurns() {
+		Instant now = clock.instant();
+		for (Room room : roomService.rooms()) {
+			synchronized (room) {
+				room.skipTimedOutTurn(now).ifPresent(skipped -> {
+					broadcast(room, new ServerMessage.TurnTimeout(skipped));
+					broadcastTurn(room);
+				});
+			}
+		}
+	}
+
+	private void broadcastTurn(Room room) {
+		room.getTurn().ifPresent(turn -> {
+			long remainingMs = room.getTurnRemaining(clock.instant()).orElseThrow().toMillis();
+			broadcast(room, new ServerMessage.Turn(turn, remainingMs));
+		});
 	}
 
 	private GameError errorOf(MoveResult.Outcome outcome) {
@@ -224,10 +255,12 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 				.map(player -> new ServerMessage.PlayerState(player.getColor(), player.isReady(), player.isConnected()))
 				.toList();
 		Color winner = room.getWinner().orElse(null);
+		GameOverReason reason = room.getFinishReason().orElse(null);
 		Color turn = room.getTurn().orElse(null);
+		Long turnRemainingMs = room.getTurnRemaining(clock.instant()).map(Duration::toMillis).orElse(null);
 		List<Move> moves = room.getMoves();
-		room.getConnectedPlayers().forEach(player -> send(player,
-				new ServerMessage.RoomState(player.getColor(), room.getStatus(), winner, turn, states, moves)));
+		room.getConnectedPlayers().forEach(player -> send(player, new ServerMessage.RoomState(
+				player.getColor(), room.getStatus(), winner, reason, turn, turnRemainingMs, states, moves)));
 	}
 
 	private void send(Player player, ServerMessage message) {
