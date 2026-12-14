@@ -148,10 +148,10 @@ class RoomTest {
 		room.ready("b", true);
 		room.disconnect("a", NOW);
 
-		Expiry expiry = room.expireDisconnected(GRACE, NOW.plusSeconds(30));
+		Departure departure = room.expireDisconnected(GRACE, NOW.plusSeconds(30));
 
-		assertThat(expiry.leftColors()).containsExactly(Color.BLACK);
-		assertThat(expiry.winner()).isEmpty();
+		assertThat(departure.leftColors()).containsExactly(Color.BLACK);
+		assertThat(departure.winner()).isEmpty();
 		Player remaining = room.findPlayer("b").orElseThrow();
 		assertThat(remaining.getColor()).isEqualTo(Color.BLACK);
 		assertThat(remaining.isReady()).isFalse();
@@ -163,10 +163,10 @@ class RoomTest {
 		startGame();
 		room.disconnect("a", NOW);
 
-		Expiry expiry = room.expireDisconnected(GRACE, NOW.plusSeconds(30));
+		Departure departure = room.expireDisconnected(GRACE, NOW.plusSeconds(30));
 
-		assertThat(expiry.leftColors()).containsExactly(Color.BLACK);
-		assertThat(expiry.winner()).contains(Color.WHITE);
+		assertThat(departure.leftColors()).containsExactly(Color.BLACK);
+		assertThat(departure.winner()).contains(Color.WHITE);
 		assertThat(room.getStatus()).isEqualTo(RoomStatus.FINISHED);
 		assertThat(room.getWinner()).contains(Color.WHITE);
 		assertThat(room.findPlayer("b").orElseThrow().getColor()).isEqualTo(Color.WHITE);
@@ -179,6 +179,49 @@ class RoomTest {
 		room.expireDisconnected(GRACE, NOW.plusSeconds(30));
 
 		assertThat(room.join("p3", session("c")).outcome()).isEqualTo(JoinResult.Outcome.FULL);
+	}
+
+	@Test
+	void leave_대기_중에_나가면_바로_자리가_비고_남은_사람이_흑이_된다() {
+		room.join("p1", session("a"));
+		room.join("p2", session("b"));
+		room.ready("b", true);
+
+		Departure departure = room.leave("a", NOW);
+
+		assertThat(departure.leftColors()).containsExactly(Color.BLACK);
+		assertThat(room.getPlayerCount()).isEqualTo(1);
+		Player remaining = room.findPlayer("b").orElseThrow();
+		assertThat(remaining.getColor()).isEqualTo(Color.BLACK);
+		assertThat(remaining.isReady()).isFalse();
+	}
+
+	@Test
+	void leave_대국_중에_나가면_바로_상대의_기권승이다() {
+		startGame();
+
+		Departure departure = room.leave("b", NOW);
+
+		assertThat(departure.winner()).contains(Color.BLACK);
+		assertThat(room.getStatus()).isEqualTo(RoomStatus.FINISHED);
+		assertThat(room.getWinner()).contains(Color.BLACK);
+	}
+
+	@Test
+	void leave_나간_사람은_같은_playerId로_돌아와도_새로_입장한다() {
+		room.join("p1", session("a"));
+		room.leave("a", NOW);
+
+		assertThat(room.join("p1", session("a2")).outcome()).isEqualTo(JoinResult.Outcome.JOINED);
+	}
+
+	@Test
+	void leave_마지막_사람이_나가면_그때부터_방_유예_시간을_센다() {
+		room.join("p1", session("a"));
+		room.leave("a", NOW.plusSeconds(100));
+
+		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(129))).isFalse();
+		assertThat(room.closeIfEmptyFor(GRACE, NOW.plusSeconds(130))).isTrue();
 	}
 
 	@Test

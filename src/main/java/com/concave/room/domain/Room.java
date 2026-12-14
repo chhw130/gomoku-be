@@ -84,13 +84,20 @@ public class Room {
 		return found.map(Player::getColor);
 	}
 
-	public synchronized Expiry expireDisconnected(Duration grace, Instant now) {
-		List<Player> expired = players.stream().filter(player -> player.isDisconnectedFor(grace, now)).toList();
-		if (expired.isEmpty()) {
-			return Expiry.NONE;
+	public synchronized Departure expireDisconnected(Duration grace, Instant now) {
+		return remove(players.stream().filter(player -> player.isDisconnectedFor(grace, now)).toList(), now);
+	}
+
+	public synchronized Departure leave(String sessionId, Instant now) {
+		return remove(findPlayer(sessionId).stream().toList(), now);
+	}
+
+	private Departure remove(List<Player> leaving, Instant now) {
+		if (leaving.isEmpty()) {
+			return Departure.NONE;
 		}
-		players.removeAll(expired);
-		List<Color> leftColors = expired.stream().map(Player::getColor).sorted().toList();
+		players.removeAll(leaving);
+		List<Color> leftColors = leaving.stream().map(Player::getColor).sorted().toList();
 		Optional<Color> newWinner = Optional.empty();
 		if (status == RoomStatus.PLAYING) {
 			status = RoomStatus.FINISHED;
@@ -105,7 +112,7 @@ public class Room {
 		if (players.isEmpty()) {
 			emptySince = now;
 		}
-		return new Expiry(leftColors, newWinner);
+		return new Departure(leftColors, newWinner);
 	}
 
 	public synchronized boolean ready(String sessionId, boolean ready) {

@@ -7,7 +7,8 @@ import com.fasterxml.jackson.annotation.JsonTypeInfo;
 @JsonSubTypes({
 		@JsonSubTypes.Type(value = ClientMessage.Ready.class, name = "READY"),
 		@JsonSubTypes.Type(value = ClientMessage.Chat.class, name = "CHAT"),
-		@JsonSubTypes.Type(value = ClientMessage.Typing.class, name = "TYPING")
+		@JsonSubTypes.Type(value = ClientMessage.Typing.class, name = "TYPING"),
+		@JsonSubTypes.Type(value = ClientMessage.Leave.class, name = "LEAVE")
 })
 public sealed interface ClientMessage {
 
@@ -18,5 +19,8 @@ public sealed interface ClientMessage {
 	}
 
 	record Typing(boolean typing) implements ClientMessage {
+	}
+
+	record Leave() implements ClientMessage {
 	}
 }

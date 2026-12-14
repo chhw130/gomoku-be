@@ -5,7 +5,7 @@ import com.concave.game.message.GameError;
 import com.concave.game.message.GameOverReason;
 import com.concave.game.message.ServerMessage;
 import com.concave.room.domain.Color;
-import com.concave.room.domain.Expiry;
+import com.concave.room.domain.Departure;
 import com.concave.room.domain.JoinResult;
 import com.concave.room.domain.Player;
 import com.concave.room.domain.Room;
@@ -117,17 +117,20 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 		Instant now = clock.instant();
 		for (Room room : roomService.rooms()) {
 			synchronized (room) {
-				Expiry expiry = room.expireDisconnected(RECONNECT_GRACE, now);
-				if (expiry.isEmpty()) {
-					continue;
-				}
-				expiry.leftColors().forEach(color -> broadcast(room, new ServerMessage.Left(color)));
-				expiry.winner().ifPresent(winner ->
-						broadcast(room, new ServerMessage.GameOver(winner, GameOverReason.OPPONENT_LEFT)));
-				broadcastRoomState(room);
-				log.info("퇴장 room={} colors={} winner={}", room.getId(), expiry.leftColors(), expiry.winner().orElse(null));
+				notifyDeparture(room, room.expireDisconnected(RECONNECT_GRACE, now));
 			}
 		}
+	}
+
+	private void notifyDeparture(Room room, Departure departure) {
+		if (departure.isEmpty()) {
+			return;
+		}
+		departure.leftColors().forEach(color -> broadcast(room, new ServerMessage.Left(color)));
+		departure.winner().ifPresent(winner ->
+				broadcast(room, new ServerMessage.GameOver(winner, GameOverReason.OPPONENT_LEFT)));
+		broadcastRoomState(room);
+		log.info("퇴장 room={} colors={} winner={}", room.getId(), departure.leftColors(), departure.winner().orElse(null));
 	}
 
 	private void handle(Room room, Player sender, String payload) {
@@ -142,6 +145,7 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 			case ClientMessage.Ready ready -> handleReady(room, sender, ready);
 			case ClientMessage.Chat chat -> handleChat(room, sender, chat);
 			case ClientMessage.Typing typing -> handleTyping(room, sender, typing);
+			case ClientMessage.Leave leave -> handleLeave(room, sender);
 		}
 	}
 
@@ -165,6 +169,12 @@ public class GameWebSocketHandler extends TextWebSocketHandler {
 
 	private void handleTyping(Room room, Player sender, ClientMessage.Typing message) {
 		sendToOthers(room, sender, new ServerMessage.Typing(sender.getColor(), message.typing()));
+	}
+
+	private void handleLeave(Room room, Player sender) {
+		WebSocketSession session = sender.getSession();
+		notifyDeparture(room, room.leave(session.getId(), clock.instant()));
+		closeQuietly(session, CloseStatus.NORMAL);
 	}
 
 	private void broadcast(Room room, ServerMessage message) {
