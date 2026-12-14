@@ -79,8 +79,11 @@ public class Room {
 			player.attach(session);
 			return JoinResult.of(JoinResult.Outcome.RECONNECTED, player);
 		}
-		if (status != RoomStatus.WAITING || players.size() >= CAPACITY) {
+		if (status == RoomStatus.PLAYING || players.size() >= CAPACITY) {
 			return JoinResult.rejected(JoinResult.Outcome.FULL);
+		}
+		if (status == RoomStatus.FINISHED) {
+			resetToWaiting();
 		}
 		Player player = new Player(playerId, hasColor(Color.BLACK) ? Color.WHITE : Color.BLACK, session);
 		players.add(player);
@@ -118,6 +121,8 @@ public class Room {
 				player.setReady(false);
 				player.setColor(Color.BLACK);
 			});
+		} else {
+			players.forEach(player -> player.setReady(false));
 		}
 		if (players.isEmpty()) {
 			emptySince = now;
@@ -126,18 +131,38 @@ public class Room {
 	}
 
 	public synchronized boolean ready(String sessionId, boolean ready) {
-		if (status != RoomStatus.WAITING) {
+		if (status == RoomStatus.PLAYING) {
 			return false;
 		}
 		findPlayer(sessionId).ifPresent(player -> player.setReady(ready));
 		boolean allReady = players.size() == CAPACITY
 				&& players.stream().allMatch(player -> player.isReady() && player.isConnected());
-		if (allReady) {
-			status = RoomStatus.PLAYING;
-			board = new Board();
-			turn = Color.BLACK;
+		if (!allReady) {
+			return false;
 		}
-		return allReady;
+		if (status == RoomStatus.FINISHED) {
+			players.forEach(player -> player.setColor(player.getColor().opposite()));
+		}
+		start();
+		return true;
+	}
+
+	private void start() {
+		status = RoomStatus.PLAYING;
+		winner = null;
+		board = new Board();
+		turn = Color.BLACK;
+		players.forEach(player -> player.setReady(false));
+	}
+
+	private void resetToWaiting() {
+		status = RoomStatus.WAITING;
+		winner = null;
+		board = new Board();
+		players.forEach(player -> {
+			player.setReady(false);
+			player.setColor(Color.BLACK);
+		});
 	}
 
 	public synchronized MoveResult move(String sessionId, int x, int y) {

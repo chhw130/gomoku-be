@@ -173,10 +173,18 @@ class RoomTest {
 	}
 
 	@Test
-	void expireDisconnected_대국이_끝난_방에는_새로_들어올_수_없다() {
+	void expireDisconnected_기권으로_끝난_방의_빈_자리에는_새_상대가_들어와_대기방이_된다() {
 		startGame();
 		room.disconnect("b", NOW);
 		room.expireDisconnected(GRACE, NOW.plusSeconds(30));
+
+		assertThat(room.join("p3", session("c")).outcome()).isEqualTo(JoinResult.Outcome.JOINED);
+		assertThat(room.getStatus()).isEqualTo(RoomStatus.WAITING);
+	}
+
+	@Test
+	void join_대국이_끝나도_두_자리가_차_있으면_들어올_수_없다() {
+		finishGameWithBlackWin();
 
 		assertThat(room.join("p3", session("c")).outcome()).isEqualTo(JoinResult.Outcome.FULL);
 	}
@@ -327,6 +335,82 @@ class RoomTest {
 
 		assertThat(room.move("b2", 8, 8).isMoved()).isTrue();
 		assertThat(room.getMoves()).hasSize(2);
+	}
+
+	@Test
+	void ready_대국이_시작되면_준비가_풀린다() {
+		startGame();
+
+		assertThat(room.getPlayers()).noneMatch(Player::isReady);
+	}
+
+	@Test
+	void ready_대국이_끝난_뒤_한_명만_누르면_시작하지_않는다() {
+		finishGameWithBlackWin();
+
+		assertThat(room.ready("a", true)).isFalse();
+		assertThat(room.getStatus()).isEqualTo(RoomStatus.FINISHED);
+		assertThat(room.findPlayer("a").orElseThrow().isReady()).isTrue();
+	}
+
+	@Test
+	void ready_대국이_끝난_뒤_둘_다_누르면_흑백을_바꿔_새_판을_시작한다() {
+		finishGameWithBlackWin();
+
+		room.ready("a", true);
+		boolean started = room.ready("b", true);
+
+		assertThat(started).isTrue();
+		assertThat(room.getStatus()).isEqualTo(RoomStatus.PLAYING);
+		assertThat(room.getWinner()).isEmpty();
+		assertThat(room.getMoves()).isEmpty();
+		assertThat(room.getTurn()).contains(Color.BLACK);
+		assertThat(room.findPlayer("a").orElseThrow().getColor()).isEqualTo(Color.WHITE);
+		assertThat(room.findPlayer("b").orElseThrow().getColor()).isEqualTo(Color.BLACK);
+		assertThat(room.move("b", 7, 7).isMoved()).isTrue();
+	}
+
+	@Test
+	void ready_대국_중에는_무시된다() {
+		startGame();
+
+		assertThat(room.ready("a", true)).isFalse();
+		assertThat(room.findPlayer("a").orElseThrow().isReady()).isFalse();
+	}
+
+	@Test
+	void leave_대국이_끝난_뒤_나가면_남은_사람의_다시_하기가_풀린다() {
+		finishGameWithBlackWin();
+		room.ready("a", true);
+
+		room.leave("b", NOW);
+
+		assertThat(room.getStatus()).isEqualTo(RoomStatus.FINISHED);
+		assertThat(room.findPlayer("a").orElseThrow().isReady()).isFalse();
+	}
+
+	@Test
+	void join_대국이_끝나고_빈_자리에_새_사람이_오면_대기방으로_돌아간다() {
+		finishGameWithBlackWin();
+		room.leave("a", NOW);
+
+		JoinResult result = room.join("p3", session("c"));
+
+		assertThat(result.outcome()).isEqualTo(JoinResult.Outcome.JOINED);
+		assertThat(result.player().getColor()).isEqualTo(Color.WHITE);
+		assertThat(room.findPlayer("b").orElseThrow().getColor()).isEqualTo(Color.BLACK);
+		assertThat(room.getStatus()).isEqualTo(RoomStatus.WAITING);
+		assertThat(room.getWinner()).isEmpty();
+		assertThat(room.getMoves()).isEmpty();
+	}
+
+	private void finishGameWithBlackWin() {
+		startGame();
+		for (int i = 0; i < 4; i++) {
+			room.move("a", i, 0);
+			room.move("b", i, 1);
+		}
+		room.move("a", 4, 0);
 	}
 
 	private void startGame() {
