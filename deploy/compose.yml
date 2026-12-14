@@ -1,0 +1,35 @@
+services:
+  app:
+    image: ghcr.io/chhw130/gomoku-be:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    env_file: app.env
+    environment:
+      JAVA_TOOL_OPTIONS: -Xmx1g
+      SERVER_FORWARD_HEADERS_STRATEGY: native
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  duckdns:
+    image: curlimages/curl:latest
+    restart: unless-stopped
+    env_file: duckdns.env
+    entrypoint:
+      - sh
+      - -c
+      - while true; do curl -fsS "https://www.duckdns.org/update?domains=$${DUCKDNS_DOMAIN}&token=$${DUCKDNS_TOKEN}&ip="; echo; sleep 300; done
+
+volumes:
+  caddy_data:
+  caddy_config:
