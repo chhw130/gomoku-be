@@ -256,6 +256,79 @@ class RoomTest {
 		assertThat(room.join("p1", session("a")).outcome()).isEqualTo(JoinResult.Outcome.CLOSED);
 	}
 
+	@Test
+	void move_대국_전에는_둘_수_없다() {
+		room.join("p1", session("a"));
+		room.join("p2", session("b"));
+
+		assertThat(room.move("a", 7, 7).outcome()).isEqualTo(MoveResult.Outcome.NOT_PLAYING);
+		assertThat(room.getTurn()).isEmpty();
+	}
+
+	@Test
+	void move_흑이_먼저_두고_차례가_번갈아_넘어간다() {
+		startGame();
+		assertThat(room.getTurn()).contains(Color.BLACK);
+
+		MoveResult result = room.move("a", 7, 7);
+
+		assertThat(result.isMoved()).isTrue();
+		assertThat(result.move()).isEqualTo(new Move(7, 7, Color.BLACK));
+		assertThat(result.won()).isFalse();
+		assertThat(room.getTurn()).contains(Color.WHITE);
+
+		room.move("b", 8, 8);
+		assertThat(room.getTurn()).contains(Color.BLACK);
+		assertThat(room.getMoves()).containsExactly(new Move(7, 7, Color.BLACK), new Move(8, 8, Color.WHITE));
+	}
+
+	@Test
+	void move_내_차례가_아니면_거절되고_판이_그대로다() {
+		startGame();
+
+		assertThat(room.move("b", 7, 7).outcome()).isEqualTo(MoveResult.Outcome.NOT_YOUR_TURN);
+		assertThat(room.getMoves()).isEmpty();
+		assertThat(room.getTurn()).contains(Color.BLACK);
+	}
+
+	@Test
+	void move_돌이_있는_칸이나_판_밖이면_거절되고_차례가_그대로다() {
+		startGame();
+		room.move("a", 7, 7);
+
+		assertThat(room.move("b", 7, 7).outcome()).isEqualTo(MoveResult.Outcome.OCCUPIED);
+		assertThat(room.move("b", 15, 0).outcome()).isEqualTo(MoveResult.Outcome.OUT_OF_BOARD);
+		assertThat(room.getTurn()).contains(Color.WHITE);
+	}
+
+	@Test
+	void move_다섯을_이으면_대국이_끝나고_승자가_정해진다() {
+		startGame();
+		for (int i = 0; i < 4; i++) {
+			room.move("a", i, 0);
+			room.move("b", i, 1);
+		}
+
+		MoveResult result = room.move("a", 4, 0);
+
+		assertThat(result.won()).isTrue();
+		assertThat(room.getStatus()).isEqualTo(RoomStatus.FINISHED);
+		assertThat(room.getWinner()).contains(Color.BLACK);
+		assertThat(room.getTurn()).isEmpty();
+		assertThat(room.move("b", 4, 1).outcome()).isEqualTo(MoveResult.Outcome.NOT_PLAYING);
+	}
+
+	@Test
+	void move_재접속해도_같은_자리로_이어서_둔다() {
+		startGame();
+		room.move("a", 7, 7);
+		room.disconnect("b", NOW);
+		room.join("p2", session("b2"));
+
+		assertThat(room.move("b2", 8, 8).isMoved()).isTrue();
+		assertThat(room.getMoves()).hasSize(2);
+	}
+
 	private void startGame() {
 		room.join("p1", session("a"));
 		room.join("p2", session("b"));

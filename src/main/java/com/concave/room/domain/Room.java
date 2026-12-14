@@ -23,6 +23,8 @@ public class Room {
 	private Instant emptySince;
 	private boolean closed;
 	private Color winner;
+	private Board board = new Board();
+	private Color turn = Color.BLACK;
 
 	public Room(String id, Instant createdAt) {
 		this.id = id;
@@ -40,6 +42,14 @@ public class Room {
 
 	public synchronized Optional<Color> getWinner() {
 		return Optional.ofNullable(winner);
+	}
+
+	public synchronized Optional<Color> getTurn() {
+		return status == RoomStatus.PLAYING ? Optional.of(turn) : Optional.empty();
+	}
+
+	public synchronized List<Move> getMoves() {
+		return board.getMoves();
 	}
 
 	public synchronized int getPlayerCount() {
@@ -124,8 +134,36 @@ public class Room {
 				&& players.stream().allMatch(player -> player.isReady() && player.isConnected());
 		if (allReady) {
 			status = RoomStatus.PLAYING;
+			board = new Board();
+			turn = Color.BLACK;
 		}
 		return allReady;
+	}
+
+	public synchronized MoveResult move(String sessionId, int x, int y) {
+		Optional<Player> found = findPlayer(sessionId);
+		if (found.isEmpty() || status != RoomStatus.PLAYING) {
+			return MoveResult.rejected(MoveResult.Outcome.NOT_PLAYING);
+		}
+		Color color = found.get().getColor();
+		if (color != turn) {
+			return MoveResult.rejected(MoveResult.Outcome.NOT_YOUR_TURN);
+		}
+		Board.Placement placement = board.place(x, y, color);
+		if (placement == Board.Placement.OUT_OF_BOARD) {
+			return MoveResult.rejected(MoveResult.Outcome.OUT_OF_BOARD);
+		}
+		if (placement == Board.Placement.OCCUPIED) {
+			return MoveResult.rejected(MoveResult.Outcome.OCCUPIED);
+		}
+		Move move = new Move(x, y, color);
+		if (board.isFiveInARow(x, y)) {
+			status = RoomStatus.FINISHED;
+			winner = color;
+			return MoveResult.moved(move, true);
+		}
+		turn = color.opposite();
+		return MoveResult.moved(move, false);
 	}
 
 	public synchronized boolean closeIfEmptyFor(Duration grace, Instant now) {
