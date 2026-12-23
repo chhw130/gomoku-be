@@ -416,10 +416,11 @@ class RoomTest {
 	void turn_30초_안에_두지_않으면_상대_차례로_넘어간다() {
 		startGame();
 
-		assertThat(room.skipTimedOutTurn(NOW.plusSeconds(29))).isEmpty();
-		assertThat(room.skipTimedOutTurn(NOW.plusSeconds(30))).contains(Color.BLACK);
+		Instant expiredAt = NOW.plusMillis(30_300);
+		assertThat(room.skipTimedOutTurn(NOW.plusMillis(30_299))).isEmpty();
+		assertThat(room.skipTimedOutTurn(expiredAt)).contains(Color.BLACK);
 		assertThat(room.getTurn()).contains(Color.WHITE);
-		assertThat(room.getTurnRemaining(NOW.plusSeconds(30))).contains(Duration.ofSeconds(30));
+		assertThat(room.getTurnRemaining(expiredAt)).contains(Duration.ofSeconds(30));
 		assertThat(room.getMoves()).isEmpty();
 	}
 
@@ -434,10 +435,19 @@ class RoomTest {
 	}
 
 	@Test
-	void turn_시간이_지난_뒤_도착한_수는_거절된다() {
+	void turn_마감_직후_유예_안에_도착한_수는_받는다() {
 		startGame();
 
-		assertThat(room.move("a", 7, 7, NOW.plusSeconds(30)).outcome()).isEqualTo(MoveResult.Outcome.NOT_YOUR_TURN);
+		assertThat(room.getTurnRemaining(NOW.plusMillis(30_299))).contains(Duration.ZERO);
+		assertThat(room.move("a", 7, 7, NOW.plusMillis(30_299)).isMoved()).isTrue();
+		assertThat(room.getTurn()).contains(Color.WHITE);
+	}
+
+	@Test
+	void turn_유예까지_지난_뒤_도착한_수는_거절된다() {
+		startGame();
+
+		assertThat(room.move("a", 7, 7, NOW.plusMillis(30_300)).outcome()).isEqualTo(MoveResult.Outcome.NOT_YOUR_TURN);
 		assertThat(room.getMoves()).isEmpty();
 	}
 

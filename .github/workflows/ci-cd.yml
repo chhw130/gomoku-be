@@ -108,10 +108,10 @@ jobs:
           test "$STATUS" = Success
       - name: Check HTTPS
         run: |
-          for i in $(seq 1 20); do
+          for i in $(seq 1 40); do
             code=$(curl -s -o /dev/null -w '%{http_code}' https://gomoku0130.duckdns.org/api/rooms/healthcheck || true)
             [ "$code" = 404 ] && exit 0
-            sleep 3
+            sleep 5
           done
           echo "last status: $code"
           exit 1

@@ -14,6 +14,7 @@ public class Room {
 
 	public static final int CAPACITY = 2;
 	public static final Duration TURN_LIMIT = Duration.ofSeconds(30);
+	public static final Duration TURN_GRACE = Duration.ofMillis(300);
 
 	@Getter
 	private final String id;
@@ -195,7 +196,7 @@ public class Room {
 			return MoveResult.rejected(MoveResult.Outcome.NOT_PLAYING);
 		}
 		Color color = found.get().getColor();
-		if (color != turn || !now.isBefore(turnDeadline)) {
+		if (color != turn || isTurnExpired(now)) {
 			return MoveResult.rejected(MoveResult.Outcome.NOT_YOUR_TURN);
 		}
 		Board.Placement placement = board.place(x, y, color);
@@ -215,7 +216,7 @@ public class Room {
 	}
 
 	public synchronized Optional<Color> skipTimedOutTurn(Instant now) {
-		if (status != RoomStatus.PLAYING || now.isBefore(turnDeadline)) {
+		if (status != RoomStatus.PLAYING || !isTurnExpired(now)) {
 			return Optional.empty();
 		}
 		Color skipped = turn;
@@ -231,6 +232,10 @@ public class Room {
 		Color winner = found.get().getColor().opposite();
 		finish(winner, GameOverReason.RESIGNED);
 		return Optional.of(winner);
+	}
+
+	private boolean isTurnExpired(Instant now) {
+		return !now.isBefore(turnDeadline.plus(TURN_GRACE));
 	}
 
 	private void passTurn(Instant now) {
